@@ -11,12 +11,13 @@ import chatRoutes from './routes/chat.js'; // <-- Groq chatbot
 import { publicTracking } from './routes/tracking.js'; // <-- order tracking
 
 const app = express();
+ // removes undefined entries
 const allowedOrigins = [
   process.env.CLIENT_URL,
+  'https://beinlovehairoil.vercel.app',
   'http://localhost:3000',
-  'http://localhost:5173' // add if using Vite default port
-].filter(Boolean); // removes undefined entries
-
+  'http://localhost:5173'
+]
 app.use(cors({
   origin: (origin, callback) => {
     // Allow requests with no origin (like mobile apps or curl requests)
