@@ -17,12 +17,6 @@ const allowedOrigins = [
   'https://beinlovehairoil.vercel.app',
   'http://localhost:3000',
   'http://localhost:5173'
-<<<<<<< HEAD
-]
-=======
-] // removes undefined entries
-
->>>>>>> ae1c71013665c6b9921c22d8d0647a0c4ae73191
 app.use(cors({
   origin: (origin, callback) => {
     // Allow requests with no origin (like mobile apps or curl requests)
