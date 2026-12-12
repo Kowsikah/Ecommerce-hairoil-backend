@@ -32,9 +32,12 @@ publicTracking.post('/track', limiter, async (req, res) => {
 
   try {
     const { rows } = await pool.query(
-      `SELECT id, status, courier, tracking_number, tracking_url, status_updated_at,
+      `SELECT id, status, shipping_status, courier, tracking_number, tracking_url, status_updated_at,
               created_at, total, shipping_name, email, shipping_phone
-         FROM orders WHERE id::text LIKE $1 LIMIT 5`,
+         FROM orders
+        WHERE id::text LIKE $1
+          AND NOT (payment_method = 'razorpay' AND paid_at IS NULL)
+        LIMIT 5`,
       [`${orderId}%`]
     );
 
@@ -54,6 +57,7 @@ publicTracking.post('/track', limiter, async (req, res) => {
     res.json({
       id: o.id,
       status: o.status,
+      shipping_status: o.shipping_status, // live courier status from Shiprocket, e.g. 'In Transit'
       courier: o.courier,
       tracking_number: o.tracking_number,
       tracking_url: o.tracking_url,

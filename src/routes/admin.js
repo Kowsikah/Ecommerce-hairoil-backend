@@ -1,10 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import ExcelJS from 'exceljs';
 import { pool, query } from '../db/pool.js';
 import { requireAdmin } from '../middleware/adminAuth.js';
 
 const router = Router();
 const uuid = z.string().uuid();
+const STATUSES = ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled'];
 
 // Everything below needs a logged-in user whose role is 'admin'
 router.use(requireAdmin);
@@ -31,8 +33,98 @@ router.get('/orders', async (_req, res, next) => {
   } catch (e) { next(e); }
 });
 
+/* GET /api/admin/orders/export?status=all|pending|...&period=daily|weekly|monthly|overall
+   -> .xlsx of matching orders (no 200 limit). Periods use Indian time (IST):
+      daily = today, weekly = this week (from Monday), monthly = this month (from the 1st). */
+const PERIOD_UNIT = { daily: 'day', weekly: 'week', monthly: 'month' };
+router.get('/orders/export', async (req, res, next) => {
+  try {
+    const status = z.enum(['all', ...STATUSES]).catch('all').parse(req.query.status);
+    const period = z.enum(['daily', 'weekly', 'monthly', 'overall']).catch('overall').parse(req.query.period);
+    const unit = PERIOD_UNIT[period] ?? null; // null = no date limit
+
+    const { rows } = await query(
+      `SELECT o.id, o.status, o.subtotal, o.shipping_fee, o.total, o.payment_method,
+              o.shipping_name, o.shipping_phone, o.shipping_address, o.city, o.state,
+              o.pincode, o.email, o.notes, o.created_at,
+              o.courier, o.tracking_number,
+              COALESCE(
+                string_agg(p.name || ' × ' || oi.quantity, ', ') FILTER (WHERE oi.id IS NOT NULL), ''
+              ) AS items
+       FROM orders o
+       LEFT JOIN order_items oi ON oi.order_id = o.id
+       LEFT JOIN products p ON p.id = oi.product_id
+       WHERE ($1 = 'all' OR o.status = $1)
+         AND ($2::text IS NULL
+              OR (o.created_at AT TIME ZONE 'Asia/Kolkata') >= date_trunc($2::text, now() AT TIME ZONE 'Asia/Kolkata'))
+       GROUP BY o.id
+       ORDER BY o.created_at DESC`,
+      [status, unit]
+    );
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Orders');
+    ws.columns = [
+      { header: 'Order ID', key: 'id', width: 14 },
+      { header: 'Date', key: 'date', width: 22 },
+      { header: 'Status', key: 'status', width: 12 },
+      { header: 'Customer', key: 'name', width: 22 },
+      { header: 'Phone', key: 'phone', width: 14 },
+      { header: 'Email', key: 'email', width: 28 },
+      { header: 'Address', key: 'address', width: 40 },
+      { header: 'City', key: 'city', width: 16 },
+      { header: 'State', key: 'state', width: 16 },
+      { header: 'Pincode', key: 'pincode', width: 10 },
+      { header: 'Items', key: 'items', width: 40 },
+      { header: 'Subtotal', key: 'subtotal', width: 12 },
+      { header: 'Shipping', key: 'shipping', width: 12 },
+      { header: 'Total', key: 'total', width: 12 },
+      { header: 'Payment', key: 'payment', width: 18 },
+      { header: 'Courier', key: 'courier', width: 14 },
+      { header: 'Tracking No.', key: 'tracking', width: 20 },
+      { header: 'Notes', key: 'notes', width: 30 },
+    ];
+
+    for (const o of rows) {
+      ws.addRow({
+        id: o.id.slice(0, 8).toUpperCase(),
+        date: new Date(o.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+        status: o.status,
+        name: o.shipping_name,
+        phone: String(o.shipping_phone ?? ''),
+        email: o.email ?? '',
+        address: o.shipping_address,
+        city: o.city,
+        state: o.state,
+        pincode: String(o.pincode ?? ''),
+        items: o.items,
+        subtotal: Number(o.subtotal),
+        shipping: Number(o.shipping_fee),
+        total: Number(o.total),
+        payment: o.payment_method === 'cod' ? 'Cash on Delivery' : o.payment_method,
+        courier: o.courier ?? '',
+        tracking: o.tracking_number ?? '',
+        notes: o.notes ?? '',
+      });
+    }
+
+    // Grand total (excludes cancelled orders)
+    const totalRow = ws.addRow({
+      id: 'TOTAL',
+      total: rows.filter((o) => o.status !== 'cancelled').reduce((s, o) => s + Number(o.total), 0),
+    });
+    totalRow.font = { bold: true };
+    ws.getRow(1).font = { bold: true };
+    ws.views = [{ state: 'frozen', ySplit: 1 }];
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="orders-${status}-${period}.xlsx"`);
+    await wb.xlsx.write(res);
+    res.end();
+  } catch (e) { next(e); }
+});
+
 /* PATCH /api/admin/orders/:id/status */
-const STATUSES = ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled'];
 
 // Optional courier details, shown to the customer on the Track Order page
 const trackingSchema = z.object({

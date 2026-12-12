@@ -40,7 +40,7 @@ app.use(cors({
 app.set('trust proxy', 1);
 
 app.use(helmet());
-app.use(express.json());
+app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf; } }));
 app.use(morgan('dev'));
 
 app.get('/', (req, res) => {
